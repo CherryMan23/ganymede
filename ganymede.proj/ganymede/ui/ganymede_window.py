@@ -4,7 +4,7 @@ import logging
 from contextlib import ExitStack
 from math       import isfinite
 from threading  import Event, Thread
-from typing     import TYPE_CHECKING, Optional
+from typing     import TYPE_CHECKING, List, Optional
 # 3rd party
 import glfw
 import OpenGL.GL as gl
@@ -12,6 +12,9 @@ if TYPE_CHECKING:
     from imgui.integrations.glfw import GlfwRenderer
 # project
 from .i_ganymede_window_draw_processor import IGanymedeWindowDrawProcessor
+from .input_event                      import (
+    InputActionType, InputEvent, KeyboardEvent, KeyboardKey, MouseButton, MouseEvent, MouseScrollEvent
+)
 from .numpy_image_renderer             import NumpyImageRenderer
 from .window_context                   import WindowContext
 from .window_info                      import WindowInfo
@@ -50,7 +53,7 @@ _IMGUI_FONT_CANDIDATES = [
     
 _IMGUI_WINDOW_FONT = "C:/Windows/Fonts/CONSOLA.TTF" 
 
-@staticmethod
+
 def __setup_imgui_font():
     global _IMGUI_WINDOW_FONT
     for font_path in _IMGUI_FONT_CANDIDATES:
@@ -68,10 +71,11 @@ class GanymedeWindow:
     __IMGUI_AUX_LOGGER  = logging.getLogger('ganymede.imgui_auxiliary')
     __IMGUI_WINDOW_FONT = _IMGUI_WINDOW_FONT
 
-    __window_name : str
-    __processor   : IGanymedeWindowDrawProcessor
-    __stop_flag   : Event
-    __thread      : Thread
+    __window_name  : str
+    __processor    : IGanymedeWindowDrawProcessor
+    __stop_flag    : Event
+    __thread       : Thread
+    __input_events : List[InputEvent]
 
     impl : Optional['GlfwRenderer']
 
@@ -81,10 +85,11 @@ class GanymedeWindow:
         window_name : str,
         processor   : IGanymedeWindowDrawProcessor
     ):
-        self.__window_name = window_name
-        self.__processor   = processor
-        self.__stop_flag   = Event()
-        self.__thread      = Thread(target=self.__process, daemon=True)
+        self.__window_name  = window_name
+        self.__processor    = processor
+        self.__stop_flag    = Event()
+        self.__thread       = Thread(target=self.__process, daemon=True)
+        self.__input_events = []
 
         self.backgroundColor = (0.0, 0.0, 0.0, 1.0)
         self.impl            = None
@@ -115,6 +120,33 @@ class GanymedeWindow:
         resources.callback(self.impl.shutdown)
 
 
+    def __init_input(self) -> None:
+        def on_key(window, key : int, scancode : int, action : int, mods : int) -> None:
+            event = KeyboardEvent(KeyboardKey(key), InputActionType(action), scancode, mods)
+            self.__input_events.append(event)
+            # ImGui uses the key code as an array index.
+            if previous_key is not None and event.key != KeyboardKey.UNKNOWN:
+                previous_key(window, key, scancode, action, mods)
+
+        def on_mouse_button(window, button : int, action : int, mods : int) -> None:
+            position = glfw.get_cursor_pos(window)
+            event    = MouseEvent(MouseButton(button), InputActionType(action), position, mods)
+            self.__input_events.append(event)
+            if previous_mouse_button is not None:
+                previous_mouse_button(window, button, action, mods)
+
+        def on_scroll(window, offset_x : float, offset_y : float) -> None:
+            position = glfw.get_cursor_pos(window)
+            self.__input_events.append(MouseScrollEvent(offset_x, offset_y, position))
+            if previous_scroll is not None:
+                previous_scroll(window, offset_x, offset_y)
+
+        # Keep the callbacks installed by the ImGui renderer.
+        previous_key          = glfw.set_key_callback(self.window, on_key)
+        previous_mouse_button = glfw.set_mouse_button_callback(self.window, on_mouse_button)
+        previous_scroll       = glfw.set_scroll_callback(self.window, on_scroll)
+
+
     def __get_info(self) -> WindowInfo:
         width, height = glfw.get_framebuffer_size(self.window)
         pos_x, pos_y  = glfw.get_window_pos(self.window)
@@ -129,7 +161,12 @@ class GanymedeWindow:
 
 
     def __draw_frame(self, info : WindowInfo, renderer : NumpyImageRenderer) -> None:
-        context = WindowContext(info, renderer)
+        context = WindowContext(
+            info, renderer, self.__input_events,
+            cursor_position=glfw.get_cursor_pos(self.window),
+            cursor_inside=bool(glfw.get_window_attrib(self.window, glfw.HOVERED))
+        )
+        self.__input_events.clear()
         gl.glViewport(0, 0, info.width, info.height)
         try:
             context.draw_background_color(*self.backgroundColor)
@@ -159,6 +196,7 @@ class GanymedeWindow:
             if type(self.__processor).imgui_process is not IGanymedeWindowDrawProcessor.imgui_process:
                 self.__init_imgui(resources)
 
+            self.__init_input()
             renderer = NumpyImageRenderer()
             resources.callback(renderer.close)
 

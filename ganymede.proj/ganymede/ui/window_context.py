@@ -1,7 +1,7 @@
 # python
 from math      import isfinite
 from threading import get_ident
-from typing    import Optional
+from typing    import List, Optional, Sequence, Tuple
 # 3rd party
 import numpy as np
 import OpenGL.GL as gl
@@ -10,9 +10,10 @@ import ganymede.math.bbox2 as m_bbox2
 from ganymede.imaging.auxiliary  import get_channels_of_numpy
 from ganymede.imaging.data       import ImageType
 from ganymede.imaging.processing import roi_bbox
-from ganymede.math.primitives    import BBox2, is_bbox2
+from ganymede.math.primitives    import BBox2, Point2, is_bbox2
 from ganymede.numpy.validation   import is_image_shape
 
+from .input_event          import InputEvent
 from .numpy_image_renderer import NumpyImageRenderer
 from .window_info          import WindowInfo
 
@@ -20,15 +21,28 @@ from .window_info          import WindowInfo
 class WindowContext:
     """Window state shared by the drawing and ImGui callbacks of one frame."""
 
-    __info      : WindowInfo
-    __renderer  : Optional[NumpyImageRenderer]
-    __thread_id : int
+    __info            : WindowInfo
+    __renderer        : Optional[NumpyImageRenderer]
+    __thread_id       : int
+    __input_events    : Tuple[InputEvent, ...]
+    __cursor_position : Point2
+    __cursor_inside   : bool
 
 
-    def __init__(self, info : WindowInfo, renderer : NumpyImageRenderer):
-        self.__info      = info
-        self.__renderer  = renderer
-        self.__thread_id = get_ident()
+    def __init__(
+        self,
+        info            : WindowInfo,
+        renderer        : NumpyImageRenderer,
+        input_events    : Sequence[InputEvent] = (),
+        cursor_position : Point2 = (0.0, 0.0),
+        cursor_inside   : bool = False
+    ):
+        self.__info            = info
+        self.__renderer        = renderer
+        self.__thread_id       = get_ident()
+        self.__input_events    = tuple(input_events)
+        self.__cursor_position = cursor_position
+        self.__cursor_inside   = cursor_inside
 
 
     def __get_renderer(self) -> NumpyImageRenderer:
@@ -44,6 +58,24 @@ class WindowContext:
 
     def get_info(self) -> WindowInfo:
         return self.__info
+
+
+    def get_cursor_position(self) -> Point2:
+        """Return the unclamped cursor position relative to the top left of the window content area."""
+        return self.__cursor_position
+
+
+    def is_cursor_inside(self) -> bool:
+        """Return whether the cursor is directly over the window content area this frame."""
+        return self.__cursor_inside
+
+
+    def get_input_events(self) -> List[InputEvent]:
+        """Return key, mouse button and scroll events since the previous draw in arrival order.
+
+        Each call returns a new list of the same events for this frame.
+        """
+        return list(self.__input_events)
 
 
     def draw_background_color(self, r : float, g : float, b : float, a : float = 1.0) -> None:
