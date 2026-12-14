@@ -1,4 +1,5 @@
 # python
+import os
 import logging
 from contextlib import ExitStack
 from math       import isfinite
@@ -41,9 +42,31 @@ def impl_glfw_init(
         raise
 
 
+
+_IMGUI_FONT_CANDIDATES = [
+    'C:/Windows/Fonts/CONSOLA.TTF',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
+]
+    
+_IMGUI_WINDOW_FONT = "C:/Windows/Fonts/CONSOLA.TTF" 
+
+@staticmethod
+def __setup_imgui_font():
+    global _IMGUI_WINDOW_FONT
+    for font_path in _IMGUI_FONT_CANDIDATES:
+        if os.path.isfile(font_path):
+            _IMGUI_WINDOW_FONT = font_path
+            return
+
+    logging.warning('Не найден шрифт с кириллицей для imgui')
+    
+__setup_imgui_font()
+
+
+
 class GanymedeWindow:
     __IMGUI_AUX_LOGGER  = logging.getLogger('ganymede.imgui_auxiliary')
-    __IMGUI_WINDOW_FONT = 'C:/Windows/Fonts/CONSOLA.TTF'
+    __IMGUI_WINDOW_FONT = _IMGUI_WINDOW_FONT
 
     __window_name : str
     __processor   : IGanymedeWindowDrawProcessor
