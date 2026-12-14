@@ -1,4 +1,5 @@
 # python
+from typing        import List
 from unittest      import TestCase
 from unittest.mock import Mock, call, patch
 # 3rd party
@@ -6,7 +7,7 @@ import glfw as glfw_api
 # project
 from ganymede.ui import (
     GanymedeWindow, IGanymedeWindowDrawProcessor, WindowContext, WindowInfo,
-    InputActionType, KeyboardEvent, KeyboardKey, MouseButton, MouseEvent, MouseScrollEvent
+    InputActionType, InputEvent, KeyboardEvent, KeyboardKey, MouseButton, MouseEvent, MouseScrollEvent
 )
 
 
@@ -32,9 +33,10 @@ class GanymedeWindowTest(TestCase):
         glfw.get_cursor_pos.side_effect       = [(30.5, 60.25), (-10.5, 625.0)]
         glfw.get_window_attrib.side_effect    = [glfw_api.TRUE, glfw_api.FALSE]
         glfw.get_window_content_scale.side_effect = [(1.25, 1.25), (0, 0), (1.75, 1.75)]
-        glfw.swap_buffers.side_effect = events.swap
-        imgui.new_frame.side_effect   = events.new_frame
-        renderer.render.side_effect   = events.render
+        glfw.swap_buffers.side_effect       = events.swap
+        renderer.process_inputs.side_effect = events.inputs
+        imgui.new_frame.side_effect         = events.new_frame
+        renderer.render.side_effect         = events.render
 
         with patch.dict('sys.modules', {'imgui': imgui, 'imgui.integrations.glfw': backend}), \
              patch('ganymede.ui.ganymede_window.glfw', glfw), \
@@ -47,7 +49,7 @@ class GanymedeWindowTest(TestCase):
         self.assertTrue(window.is_stopped())
         self.assertEqual(
             [event[0] for event in events.mock_calls],
-            ['draw', 'new_frame', 'widgets', 'render', 'swap'] * 2
+            ['inputs', 'new_frame', 'draw', 'widgets', 'render', 'swap'] * 2
         )
         expected = [WindowInfo(640, 240, -110, 300, 1.25), WindowInfo(800, 600, 20, 55, 1.75)]
         positions = [(30.5, 60.25), (-10.5, 625.0)]
@@ -66,13 +68,7 @@ class GanymedeWindowTest(TestCase):
         glfw.terminate.assert_called_once()
 
 
-    def test_input_events_between_frames(self) -> None:
-        glfw     = Mock()
-        imgui    = Mock()
-        backend  = Mock()
-        renderer = backend.GlfwRenderer.return_value
-        handle   = glfw.create_window.return_value
-
+    def __run_input_frames(self, glfw : Mock, imgui : Mock, backend : Mock) -> List[List[InputEvent]]:
         draw_events   = []
         widget_events = []
 
@@ -84,6 +80,36 @@ class GanymedeWindowTest(TestCase):
 
             def imgui_process(self, context : WindowContext) -> None:
                 widget_events.append(context.get_input_events())
+
+        renderer = backend.GlfwRenderer.return_value
+        glfw.set_key_callback.return_value          = renderer.keyboard_callback
+        glfw.set_mouse_button_callback.return_value = None
+        glfw.set_scroll_callback.return_value       = renderer.scroll_callback
+        glfw.get_window_attrib.return_value         = glfw_api.TRUE
+        glfw.get_window_pos.return_value            = (0, 0)
+        glfw.get_window_content_scale.return_value  = (1.0, 1.0)
+
+        with patch.dict('sys.modules', {'imgui': imgui, 'imgui.integrations.glfw': backend}), \
+             patch('ganymede.ui.ganymede_window.glfw', glfw), \
+             patch('ganymede.ui.ganymede_window.gl'), \
+             patch('ganymede.ui.window_context.gl'):
+            window = GanymedeWindow('input', Processor())
+            window.start()
+            window.join()
+
+        self.assertEqual(widget_events, draw_events)
+        return draw_events
+
+
+    def test_input_events_between_frames(self) -> None:
+        glfw     = Mock()
+        imgui    = Mock()
+        backend  = Mock()
+        renderer = backend.GlfwRenderer.return_value
+        handle   = glfw.create_window.return_value
+
+        imgui.get_io.return_value.want_capture_mouse    = False
+        imgui.get_io.return_value.want_capture_keyboard = False
 
         def poll_events() -> None:
             if glfw.poll_events.call_count == 1:
@@ -101,29 +127,16 @@ class GanymedeWindowTest(TestCase):
             on_button(handle, glfw_api.MOUSE_BUTTON_LEFT, glfw_api.RELEASE, 0)
             on_key(handle, glfw_api.KEY_ENTER, 28, glfw_api.RELEASE, 0)
 
-        glfw.set_key_callback.return_value          = renderer.keyboard_callback
-        glfw.set_mouse_button_callback.return_value = None
-        glfw.set_scroll_callback.return_value       = renderer.scroll_callback
-        glfw.poll_events.side_effect                = poll_events
-        glfw.wait_events_timeout.side_effect        = wait_events
-        glfw.window_should_close.side_effect        = [False, False, False, True]
-        glfw.get_framebuffer_size.side_effect       = [(0, 0), (640, 240), (640, 240)]
-        glfw.get_cursor_pos.side_effect             = [
+        glfw.poll_events.side_effect          = poll_events
+        glfw.wait_events_timeout.side_effect  = wait_events
+        glfw.window_should_close.side_effect  = [False, False, False, True]
+        glfw.get_framebuffer_size.side_effect = [(0, 0), (640, 240), (640, 240)]
+        glfw.get_cursor_pos.side_effect       = [
             (10.5, 20.0), (11.0, 21.5), (12.5, 23.0), (15.0, 25.0),
             (20.0, 30.0), (25.0, 35.0)
         ]
-        glfw.get_window_attrib.return_value         = glfw_api.TRUE
-        glfw.get_window_pos.return_value            = (0, 0)
-        glfw.get_window_content_scale.return_value  = (1.0, 1.0)
 
-        with patch.dict('sys.modules', {'imgui': imgui, 'imgui.integrations.glfw': backend}), \
-             patch('ganymede.ui.ganymede_window.glfw', glfw), \
-             patch('ganymede.ui.ganymede_window.gl'), \
-             patch('ganymede.ui.window_context.gl'):
-            window = GanymedeWindow('input', Processor())
-            window.start()
-            window.join()
-
+        draw_events = self.__run_input_frames(glfw, imgui, backend)
         expected = [
             KeyboardEvent(KeyboardKey.ENTER, InputActionType.PRESSS, 28, glfw_api.MOD_SHIFT),
             MouseEvent(MouseButton.LEFT, InputActionType.PRESS, (10.5, 20.0), glfw_api.MOD_SHIFT),
@@ -134,7 +147,6 @@ class GanymedeWindowTest(TestCase):
             KeyboardEvent(KeyboardKey.ENTER, InputActionType.RELEASE, 28)
         ]
         self.assertEqual(draw_events, [expected, []])
-        self.assertEqual(widget_events, draw_events)
         self.assertEqual(renderer.keyboard_callback.call_args_list, [
             call(handle, glfw_api.KEY_ENTER, 28, glfw_api.PRESS, glfw_api.MOD_SHIFT),
             call(handle, glfw_api.KEY_ENTER, 28, glfw_api.REPEAT, glfw_api.MOD_SHIFT),
@@ -144,6 +156,65 @@ class GanymedeWindowTest(TestCase):
             call(handle, -0.25, 1.5),
             call(handle, 0.0, -0.5)
         ])
+
+
+    def test_imgui_input_capture(self) -> None:
+        glfw     = Mock()
+        imgui    = Mock()
+        backend  = Mock()
+        renderer = backend.GlfwRenderer.return_value
+        io       = imgui.get_io.return_value
+        handle   = glfw.create_window.return_value
+
+        captures = iter([(True, False), (False, True), (True, True), (False, False)])
+
+        def new_frame() -> None:
+            io.want_capture_mouse, io.want_capture_keyboard = next(captures)
+
+        def poll_events() -> None:
+            on_key    = glfw.set_key_callback.call_args.args[1]
+            on_button = glfw.set_mouse_button_callback.call_args.args[1]
+            on_scroll = glfw.set_scroll_callback.call_args.args[1]
+            frame     = glfw.poll_events.call_count
+            if frame == 1:
+                on_button(handle, glfw_api.MOUSE_BUTTON_LEFT, glfw_api.PRESS, 0)
+                on_scroll(handle, 0.0, 1.0)
+                on_key(handle, glfw_api.KEY_A, 30, glfw_api.PRESS, 0)
+            elif frame == 2:
+                on_button(handle, glfw_api.MOUSE_BUTTON_LEFT, glfw_api.RELEASE, 0)
+                on_key(handle, glfw_api.KEY_A, 30, glfw_api.REPEAT, 0)
+                on_key(handle, glfw_api.KEY_A, 30, glfw_api.RELEASE, 0)
+                on_scroll(handle, 0.5, -1.0)
+                on_button(handle, glfw_api.MOUSE_BUTTON_RIGHT, glfw_api.PRESS, 0)
+                on_key(handle, glfw_api.KEY_ENTER, 28, glfw_api.PRESS, 0)
+            elif frame == 3:
+                on_button(handle, glfw_api.MOUSE_BUTTON_RIGHT, glfw_api.RELEASE, 0)
+                on_scroll(handle, 1.0, 0.0)
+                on_key(handle, glfw_api.KEY_ENTER, 28, glfw_api.REPEAT, 0)
+            else:
+                on_key(handle, glfw_api.KEY_ENTER, 28, glfw_api.REPEAT, 0)
+                on_key(handle, glfw_api.KEY_ENTER, 28, glfw_api.RELEASE, 0)
+                on_key(handle, glfw_api.KEY_ENTER, 28, glfw_api.PRESS, 0)
+
+        imgui.new_frame.side_effect            = new_frame
+        glfw.poll_events.side_effect           = poll_events
+        glfw.window_should_close.side_effect   = [False, False, False, False, True]
+        glfw.get_framebuffer_size.return_value = (640, 240)
+        glfw.get_cursor_pos.return_value       = (20.0, 30.0)
+
+        draw_events = self.__run_input_frames(glfw, imgui, backend)
+        self.assertEqual(draw_events, [
+            [KeyboardEvent(KeyboardKey.A, InputActionType.PRESS, 30)],
+            [
+                KeyboardEvent(KeyboardKey.A, InputActionType.RELEASE, 30),
+                MouseScrollEvent(0.5, -1.0, (20.0, 30.0)),
+                MouseEvent(MouseButton.RIGHT, InputActionType.PRESS, (20.0, 30.0))
+            ],
+            [MouseEvent(MouseButton.RIGHT, InputActionType.RELEASE, (20.0, 30.0))],
+            [KeyboardEvent(KeyboardKey.ENTER, InputActionType.PRESS, 28)]
+        ])
+        self.assertEqual(renderer.keyboard_callback.call_count, 8)
+        self.assertEqual(renderer.scroll_callback.call_count, 3)
 
 
     def test_draw_only_window_without_content_scale(self) -> None:

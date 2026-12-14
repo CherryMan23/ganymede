@@ -7,7 +7,7 @@ from .window_context import WindowContext
 class IGanymedeWindowDrawProcessor(ABC):
     @abstractmethod
     def draw_process(self, context : WindowContext) -> None:
-        """Draw the background and images before the ImGui frame starts."""
+        """Draw the background and images before the ImGui widgets are drawn."""
         raise NotImplementedError()
 
 

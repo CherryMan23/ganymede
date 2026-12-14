@@ -4,7 +4,7 @@ import logging
 from contextlib import ExitStack
 from math       import isfinite
 from threading  import Event, Thread
-from typing     import TYPE_CHECKING, List, Optional
+from typing     import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
 # 3rd party
 import glfw
 import OpenGL.GL as gl
@@ -75,7 +75,9 @@ class GanymedeWindow:
     __processor    : IGanymedeWindowDrawProcessor
     __stop_flag    : Event
     __thread       : Thread
-    __input_events : List[InputEvent]
+
+    __input_events   : List[InputEvent]
+    __press_captured : Dict[Union[Tuple[KeyboardKey, int], MouseButton], bool]
 
     impl : Optional['GlfwRenderer']
 
@@ -89,7 +91,9 @@ class GanymedeWindow:
         self.__processor    = processor
         self.__stop_flag    = Event()
         self.__thread       = Thread(target=self.__process, daemon=True)
-        self.__input_events = []
+
+        self.__input_events   = []
+        self.__press_captured = {}
 
         self.backgroundColor = (0.0, 0.0, 0.0, 1.0)
         self.impl            = None
@@ -147,6 +151,27 @@ class GanymedeWindow:
         previous_scroll       = glfw.set_scroll_callback(self.window, on_scroll)
 
 
+    def __filter_input_events(self, capture_mouse : bool, capture_keyboard : bool) -> List[InputEvent]:
+        events : List[InputEvent] = []
+        for event in self.__input_events:
+            captured = capture_keyboard if isinstance(event, KeyboardEvent) else capture_mouse
+
+            if isinstance(event, (KeyboardEvent, MouseEvent)):
+                # Focus or hover may change between a press and its release.
+                control = (event.key, event.scancode) if isinstance(event, KeyboardEvent) else event.button
+                if event.action == InputActionType.PRESS:
+                    self.__press_captured[control] = captured
+                elif event.action == InputActionType.RELEASE:
+                    captured = self.__press_captured.pop(control, captured)
+                elif event.action == InputActionType.REPEAT:
+                    captured = captured or self.__press_captured.get(control, False)
+
+            if not captured:
+                events.append(event)
+
+        return events
+
+
     def __get_info(self) -> WindowInfo:
         width, height = glfw.get_framebuffer_size(self.window)
         pos_x, pos_y  = glfw.get_window_pos(self.window)
@@ -161,8 +186,19 @@ class GanymedeWindow:
 
 
     def __draw_frame(self, info : WindowInfo, renderer : NumpyImageRenderer) -> None:
+        input_events = self.__input_events
+        if self.impl is not None:
+            import imgui
+
+            self.impl.process_inputs()
+            # ImGui updates its capture flags in new_frame, before either processor runs.
+            imgui.new_frame()
+            if input_events:
+                io = imgui.get_io()
+                input_events = self.__filter_input_events(io.want_capture_mouse, io.want_capture_keyboard)
+
         context = WindowContext(
-            info, renderer, self.__input_events,
+            info, renderer, input_events,
             cursor_position=glfw.get_cursor_pos(self.window),
             cursor_inside=bool(glfw.get_window_attrib(self.window, glfw.HOVERED))
         )
@@ -175,10 +211,6 @@ class GanymedeWindow:
             context._end_draw()
 
         if self.impl is not None:
-            import imgui
-
-            self.impl.process_inputs()
-            imgui.new_frame()
             self.__processor.imgui_process(context)
             imgui.render()
             self.impl.render(imgui.get_draw_data())

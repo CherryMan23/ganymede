@@ -73,7 +73,9 @@ class WindowContext:
     def get_input_events(self) -> List[InputEvent]:
         """Return key, mouse button and scroll events since the previous draw in arrival order.
 
-        Each call returns a new list of the same events for this frame.
+        Events captured by ImGui are excluded. Releases follow the original
+        press even if capture changes. Each call returns a new list of the
+        same events for this frame.
         """
         return list(self.__input_events)
 
