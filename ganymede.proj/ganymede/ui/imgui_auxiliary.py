@@ -1,4 +1,5 @@
 # python
+import os
 import logging
 from dataclasses import dataclass
 # 3rd party
@@ -62,10 +63,29 @@ class IImguiProcessor(ABC):
     def process(self, window_info : WindowInfo) -> None:
         raise NotImplementedError()
     
+    
+_IMGUI_FONT_CANDIDATES = [
+    'C:/Windows/Fonts/CONSOLA.TTF',
+    '/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf',
+]
+    
+_IMGUI_WINDOW_FONT = "C:/Windows/Fonts/CONSOLA.TTF" 
 
-class IMGUIWindow(object):
-    __IMGUI_AUX_LOGGER  = logging.getLogger('ganymede.imgui_auxiliary')
-    __IMGUI_WINDOW_FONT = "C:/Windows/Fonts/CONSOLA.TTF" 
+@staticmethod
+def __setup_imgui_font():
+    for font_path in _IMGUI_FONT_CANDIDATES:
+        if os.path.isfile(font_path):
+            _IMGUI_WINDOW_FONT = font_path
+            return
+
+    logging.warning('Не найден шрифт с кириллицей для imgui')
+    
+__setup_imgui_font()   
+
+
+
+class GanymedeWindow(object):
+    __IMGUI_AUX_LOGGER  = logging.getLogger('ganymede.ganymede_window')
     
     __window_name : str
     
@@ -95,14 +115,14 @@ class IMGUIWindow(object):
         # Если путь пустой или файл не найден, ImGui выдаст ошибку
         try:
             font = io.fonts.add_font_from_file_ttf(
-                IMGUIWindow.__IMGUI_WINDOW_FONT, 
+                _IMGUI_WINDOW_FONT, 
                 14.0, 
                 None, 
                 ranges
             )
         except:
-            IMGUIWindow.__IMGUI_AUX_LOGGER.warning(
-                f'couldnt load font:{IMGUIWindow.__IMGUI_WINDOW_FONT}.'
+            GanymedeWindow.__IMGUI_AUX_LOGGER.warning(
+                f'couldnt load font:{_IMGUI_WINDOW_FONT}.'
             )
         
         self.impl = GlfwRenderer(self.window)

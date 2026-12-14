@@ -1,67 +1,104 @@
-'''Module of `BinaryPackageReader` '''
+"""Sequential reader for packed binary fields."""
 
-# python
-import struct
+from operator import index
+from struct import Struct
 from typing import cast
-# project
+
+from ganymede.rw._binary_format import (
+    FLOAT32, FLOAT64, BytesLike, OrderInput, order_name, snapshot_bytes,
+)
 from ganymede.rw.byte_order import ByteOrder
 
 
 class BinaryPackageReader:
-    ''' Wrapper of bytestring objects for sequential data reading. '''
-
-    binary_array: bytes
-
-    curr_pos: int
-
-    byteorder: ByteOrder
-
     def __init__(
         self,
-        binary_array: bytes,
-        byteorder: ByteOrder = ByteOrder.LITTLE
+        binary_array: BytesLike,
+        byteorder: OrderInput = ByteOrder.LITTLE,
     ):
-        '''
-        Initialize new object.
-
-        Args:
-            binary_array (ByteString): Binary array to be read.
-            byteorder (ByteOrder, optional): Byte order of data store. Defaults to ByteOrder.LITTLE.
-        '''
+        self._position = 0
         self.binary_array = binary_array
-        self.curr_pos = 0
-
         self.byteorder = byteorder
 
+    @property
+    def byteorder(self) -> ByteOrder:
+        return ByteOrder.LITTLE if self._order == "little" else ByteOrder.BIG
+
+    @byteorder.setter
+    def byteorder(self, value: OrderInput) -> None:
+        self._order = order_name(value)
+
+    @property
+    def float_read_symbol(self) -> str:
+        return FLOAT32[self._order].format
+
+    @float_read_symbol.setter
+    def float_read_symbol(self, value: str) -> None:
+        if value not in ("<f", ">f"):
+            raise ValueError("Use '<f' or '>f' for binary32")
+        self.byteorder = "little" if value == "<f" else "big"
+
+    @property
+    def binary_array(self) -> bytes:
+        return self._data
+
+    @binary_array.setter
+    def binary_array(self, value: BytesLike) -> None:
+        data = snapshot_bytes(value)
+        if self._position > len(data):
+            raise ValueError("Current position is outside the new buffer")
+        self._data = data
+
+    @property
+    def curr_pos(self) -> int:
+        return self._position
+
+    @curr_pos.setter
+    def curr_pos(self, position: int) -> None:
+        self.seek(position)
+
+    def seek(self, position: int) -> None:
+        position = index(position)
+        if not 0 <= position <= len(self._data):
+            raise ValueError(f"Position {position} outside buffer of {len(self._data)} bytes")
+        self._position = position
+
+    def remaining(self) -> int:
+        return len(self._data) - self._position
+
+    def _checked_end(self, count: int) -> int:
+        count = index(count)
+        if count < 0:
+            raise ValueError(f"Negative byte count: {count}")
+        if count > self.remaining():
+            raise EOFError(
+                f"Need {count} bytes at offset {self._position}, "
+                f"have {self.remaining()} of {len(self._data)}"
+            )
+        return self._position + count
+
     def read_bytes(self, count: int) -> bytes:
-        '''
-        Reads span of byte array and moves the cursor on `count` number of positions.
+        end = self._checked_end(count)
+        result = self._data[self._position:end]
+        self._position = end
+        return result
 
-        Args:
-            count (int): Size of span of byte array to be read
+    def read_bytes_remain(self) -> bytes:
+        """Return the remaining bytes as a slice and advance to EOF."""
+        return self.read_bytes(self.remaining())
 
-        Returns:
-            ByteString: Readed span of byte array.
-        '''
-        bin_slice = self.binary_array[self.curr_pos:self.curr_pos + count]
-        self.curr_pos += count
-
-        return bin_slice
+    def read_bytes_remain_view(self) -> memoryview:
+        """Return a read-only view of the remaining bytes and advance to EOF."""
+        result = memoryview(self._data)[self._position:]
+        self._position = len(self._data)
+        return result
 
     def read_int(self, count: int, signed: bool = False) -> int:
-        '''
-        Reads integer value value from byte array.
-
-        Args:
-            count (int): Size in bytes of readable integer value.
-            signed (bool, optional): Flag of signed/unsigned integer format. Defaults to False.
-
-        Returns:
-            int: Readed integer value.
-        '''
-        bin_slice = self.read_bytes(count)
-
-        return int.from_bytes(bin_slice, byteorder=self.byteorder.get_order_str(), signed=signed)
+        end = self._checked_end(count)
+        raw = self._data[self._position:end]
+        value = int.from_bytes(raw, byteorder=self._order, signed=signed)
+        self._position = end
+        return value
 
     def read_uint8(self) -> int:
         '''
@@ -135,15 +172,14 @@ class BinaryPackageReader:
         '''
         return self.read_int(8, signed=True)
 
+    def _read_float(self, codec: Struct) -> float:
+        end = self._checked_end(codec.size)
+        value = cast(float, codec.unpack_from(self._data, self._position)[0])
+        self._position = end
+        return value
+
     def read_float32(self) -> float:
-        '''
-        Reads 32-bit floating point value.
+        return self._read_float(FLOAT32[self._order])
 
-        Returns:
-            float: 32-bit floating point value.
-        '''
-        bin_slice = self.read_bytes(4)
-
-        float_val = cast(float, struct.unpack('f', bin_slice)[0])
-
-        return float_val
+    def read_float64(self) -> float:
+        return self._read_float(FLOAT64[self._order])
