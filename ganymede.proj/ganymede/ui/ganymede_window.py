@@ -1,11 +1,16 @@
 # python
 import os
+import sys
+import ctypes
 import logging
 from contextlib import ExitStack
 from math       import isfinite
 from threading  import Event, Thread
-from typing     import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
+from typing     import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from dataclasses import dataclass
 # 3rd party
+from PIL import Image as ImageModule
+from PIL.Image import Image
 import glfw
 import OpenGL.GL as gl
 if TYPE_CHECKING:
@@ -67,12 +72,113 @@ __setup_imgui_font()
 
 
 
+
+def set_window_icon(
+    window,
+    image : Image
+) -> None:
+
+    resolutions = (
+        16, 20, 24, 28,
+        32, 40, 48, 56,
+        64, 96, 128, 256
+    )
+
+    image = image.convert("RGBA")
+
+    icons = [
+        image.resize(
+            (resolution, resolution),
+            resample=ImageModule.Resampling.LANCZOS
+        )
+        for resolution in resolutions
+    ]
+
+    glfw.set_window_icon(window, len(icons), icons)
+
+
+def apply_theme_for_header_from_system(window) -> bool:
+    if sys.platform != "win32" or not window:
+        return False
+
+    import winreg
+    from ctypes import wintypes
+
+    hwnd = glfw.get_win32_window(window)
+
+    if not hwnd:
+        return False
+
+    # Read Windows application theme
+    registry_path = (
+        r"Software\Microsoft\Windows"
+        r"\CurrentVersion\Themes\Personalize"
+    )
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            registry_path
+        ) as key:
+
+            light_mode, _ = winreg.QueryValueEx(
+                key,
+                "AppsUseLightTheme"
+            )
+
+    except FileNotFoundError:
+        light_mode = 1
+
+    # Initialize Windows DWM API
+    dwmapi = ctypes.WinDLL("dwmapi")
+
+    dwm_set_window_attribute = dwmapi.DwmSetWindowAttribute
+
+    dwm_set_window_attribute.argtypes = (
+        wintypes.HWND,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD
+    )
+
+    dwm_set_window_attribute.restype = ctypes.c_long
+
+    # Select attribute according to Windows build
+    build_number = sys.getwindowsversion().build
+
+    DWMWA_USE_IMMERSIVE_DARK_MODE = (
+        20 if build_number >= 19041 else 19
+    )
+
+    # Apply system theme
+    dark_mode = wintypes.BOOL(light_mode == 0)
+
+    result = dwm_set_window_attribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        ctypes.byref(dark_mode),
+        ctypes.sizeof(dark_mode)
+    )
+
+    return result == 0
+
+
+@dataclass
+class GanymedeWindowSettings:
+    apply_theme_from_system : bool
+    
+    icon : Optional[Image]
+
+
 class GanymedeWindow:
     __IMGUI_AUX_LOGGER  = logging.getLogger('ganymede.imgui_auxiliary')
     __IMGUI_WINDOW_FONT = _IMGUI_WINDOW_FONT
 
     __window_name  : str
     __processor    : IGanymedeWindowDrawProcessor
+    
+    __window_settings : Optional[GanymedeWindowSettings]
+    
     __stop_flag    : Event
     __thread       : Thread
 
@@ -85,10 +191,13 @@ class GanymedeWindow:
     def __init__(
         self,
         window_name : str,
-        processor   : IGanymedeWindowDrawProcessor
+        processor   : IGanymedeWindowDrawProcessor,
+        window_settings : Optional[GanymedeWindowSettings] = None
     ):
         self.__window_name  = window_name
         self.__processor    = processor
+        self.__window_settings = window_settings
+        
         self.__stop_flag    = Event()
         self.__thread       = Thread(target=self.__process, daemon=True)
 
@@ -218,10 +327,28 @@ class GanymedeWindow:
         glfw.swap_buffers(self.window)
 
 
+    def __init_settings(
+        self
+    ):
+        if self.__window_settings is None:
+            return
+        
+        # иконка
+        if not self.__window_settings.icon is None:
+            icon = self.__window_settings.icon
+            set_window_icon(self.window, icon)
+            
+        if self.__window_settings.apply_theme_from_system:
+            apply_theme_for_header_from_system(self.window)
+
+
     def __process(self) -> None:
         with ExitStack() as resources:
             resources.callback(self.__stop_flag.set)
             self.window = impl_glfw_init(self.__window_name)
+            
+            self.__init_settings()
+            
             resources.callback(glfw.terminate)
             resources.callback(glfw.destroy_window, self.window)
 

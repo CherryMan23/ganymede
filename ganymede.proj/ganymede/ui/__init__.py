@@ -1,4 +1,8 @@
-from .ganymede_window                  import GanymedeWindow, impl_glfw_init
+from .ganymede_window                  import (
+    GanymedeWindow, 
+    GanymedeWindowSettings, 
+    impl_glfw_init
+)
 from .i_ganymede_window_draw_processor import IGanymedeWindowDrawProcessor
 from .input_event                      import (
     InputActionType, InputEvent, KeyboardEvent, KeyboardKey, MouseButton, MouseEvent, MouseScrollEvent
