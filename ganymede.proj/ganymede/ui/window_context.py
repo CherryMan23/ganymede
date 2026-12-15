@@ -16,6 +16,7 @@ from ganymede.numpy.validation   import is_image_shape
 from .input_event          import InputEvent
 from .numpy_image_renderer import NumpyImageRenderer
 from .window_info          import WindowInfo
+from .window_mode          import WindowMode
 
 
 class WindowContext:
@@ -27,6 +28,7 @@ class WindowContext:
     __input_events    : Tuple[InputEvent, ...]
     __cursor_position : Point2
     __cursor_inside   : bool
+    __window_mode     : WindowMode
 
 
     def __init__(
@@ -35,7 +37,8 @@ class WindowContext:
         renderer        : NumpyImageRenderer,
         input_events    : Sequence[InputEvent] = (),
         cursor_position : Point2 = (0.0, 0.0),
-        cursor_inside   : bool = False
+        cursor_inside   : bool = False,
+        window_mode     : WindowMode = WindowMode.WINDOW
     ):
         self.__info            = info
         self.__renderer        = renderer
@@ -43,6 +46,7 @@ class WindowContext:
         self.__input_events    = tuple(input_events)
         self.__cursor_position = cursor_position
         self.__cursor_inside   = cursor_inside
+        self.__window_mode     = window_mode
 
 
     def __get_renderer(self) -> NumpyImageRenderer:
@@ -58,6 +62,21 @@ class WindowContext:
 
     def get_info(self) -> WindowInfo:
         return self.__info
+
+
+    def set_borderless_windowed(self) -> None:
+        """Cover the current monitor without borders after this frame."""
+        self.__window_mode = WindowMode.BORDERLESS_WINDOWED
+
+
+    def set_windowed(self) -> None:
+        """Restore the previous window position and size after this frame."""
+        self.__window_mode = WindowMode.WINDOW
+
+
+    def get_current_window_mode(self) -> WindowMode:
+        """Return the selected mode, including changes requested during this frame."""
+        return self.__window_mode
 
 
     def get_cursor_position(self) -> Point2:

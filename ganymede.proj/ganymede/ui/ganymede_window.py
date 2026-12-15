@@ -16,6 +16,9 @@ import OpenGL.GL as gl
 if TYPE_CHECKING:
     from imgui.integrations.glfw import GlfwRenderer
 # project
+import ganymede.math.bbox2 as m_bbox2
+from ganymede.math.primitives import Point2i, Size2i
+
 from .i_ganymede_window_draw_processor import IGanymedeWindowDrawProcessor
 from .input_event                      import (
     InputActionType, InputEvent, KeyboardEvent, KeyboardKey, MouseButton, MouseEvent, MouseScrollEvent
@@ -23,6 +26,7 @@ from .input_event                      import (
 from .numpy_image_renderer             import NumpyImageRenderer
 from .window_context                   import WindowContext
 from .window_info                      import WindowInfo
+from .window_mode                      import WindowMode
 
 
 def impl_glfw_init(
@@ -163,6 +167,40 @@ def apply_theme_for_header_from_system(window) -> bool:
     return result == 0
 
 
+def _get_monitor_bounds(position : Point2i, size : Size2i) -> Tuple[Point2i, Size2i]:
+    """Choose the monitor containing the largest part of the window."""
+    x, y       = position
+    window_box = (x, y, x + size[0], y + size[1])
+
+    best_bounds = None
+    best_area   = -1.0
+    for monitor in glfw.get_monitors():
+        mode = glfw.get_video_mode(monitor)
+        if not mode:
+            continue
+
+        left, top     = glfw.get_monitor_pos(monitor)
+        width, height = mode.size
+        visible       = m_bbox2.clip(window_box, (left, top), (left + width, top + height))
+        area          = m_bbox2.area(visible)
+        if area > best_area:
+            best_bounds = (left, top), (width, height)
+            best_area   = area
+
+    if best_bounds is None:
+        raise RuntimeError('Could not determine monitor bounds.')
+
+    return best_bounds
+
+
+@dataclass
+class _WindowPlacement:
+    position  : Point2i
+    size      : Size2i
+    maximized : bool
+    decorated : bool
+
+
 @dataclass
 class GanymedeWindowSettings:
     apply_theme_from_system : bool
@@ -178,6 +216,7 @@ class GanymedeWindow:
     __processor    : IGanymedeWindowDrawProcessor
     
     __window_settings : Optional[GanymedeWindowSettings]
+    __saved_placement : Optional[_WindowPlacement]
     
     __stop_flag    : Event
     __thread       : Thread
@@ -194,9 +233,10 @@ class GanymedeWindow:
         processor   : IGanymedeWindowDrawProcessor,
         window_settings : Optional[GanymedeWindowSettings] = None
     ):
-        self.__window_name  = window_name
-        self.__processor    = processor
+        self.__window_name     = window_name
+        self.__processor       = processor
         self.__window_settings = window_settings
+        self.__saved_placement = None
         
         self.__stop_flag    = Event()
         self.__thread       = Thread(target=self.__process, daemon=True)
@@ -294,6 +334,34 @@ class GanymedeWindow:
         return WindowInfo(width, height, pos_x, pos_y, scale)
 
 
+    def __apply_window_mode(self, mode : WindowMode) -> None:
+        saved = self.__saved_placement
+        if mode == WindowMode.BORDERLESS_WINDOWED and saved is None:
+            # GLFW places windows in screen coordinates, which can differ from framebuffer pixels.
+            position = glfw.get_window_pos(self.window)
+            size     = glfw.get_window_size(self.window)
+            origin, resolution = _get_monitor_bounds(position, size)
+
+            maximized = bool(glfw.get_window_attrib(self.window, glfw.MAXIMIZED))
+            decorated = bool(glfw.get_window_attrib(self.window, glfw.DECORATED))
+            if maximized:
+                glfw.restore_window(self.window)
+                position = glfw.get_window_pos(self.window)
+                size     = glfw.get_window_size(self.window)
+
+            self.__saved_placement = _WindowPlacement(position, size, maximized, decorated)
+            glfw.set_window_attrib(self.window, glfw.DECORATED, glfw.FALSE)
+            glfw.set_window_monitor(self.window, None, *origin, *resolution, glfw.DONT_CARE)
+
+        elif mode == WindowMode.WINDOW and saved is not None:
+            glfw.set_window_attrib(self.window, glfw.DECORATED, saved.decorated)
+            glfw.set_window_monitor(self.window, None, *saved.position, *saved.size, glfw.DONT_CARE)
+            if saved.maximized:
+                glfw.maximize_window(self.window)
+
+            self.__saved_placement = None
+
+
     def __draw_frame(self, info : WindowInfo, renderer : NumpyImageRenderer) -> None:
         input_events = self.__input_events
         if self.impl is not None:
@@ -306,10 +374,12 @@ class GanymedeWindow:
                 io = imgui.get_io()
                 input_events = self.__filter_input_events(io.want_capture_mouse, io.want_capture_keyboard)
 
+        mode = WindowMode.WINDOW if self.__saved_placement is None else WindowMode.BORDERLESS_WINDOWED
         context = WindowContext(
             info, renderer, input_events,
             cursor_position=glfw.get_cursor_pos(self.window),
-            cursor_inside=bool(glfw.get_window_attrib(self.window, glfw.HOVERED))
+            cursor_inside=bool(glfw.get_window_attrib(self.window, glfw.HOVERED)),
+            window_mode=mode
         )
         self.__input_events.clear()
         gl.glViewport(0, 0, info.width, info.height)
@@ -325,6 +395,8 @@ class GanymedeWindow:
             self.impl.render(imgui.get_draw_data())
 
         glfw.swap_buffers(self.window)
+        # Resize between frames so both processors use the same framebuffer dimensions.
+        self.__apply_window_mode(context.get_current_window_mode())
 
 
     def __init_settings(

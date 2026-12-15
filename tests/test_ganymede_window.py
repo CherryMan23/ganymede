@@ -6,7 +6,7 @@ from unittest.mock import Mock, call, patch
 import glfw as glfw_api
 # project
 from ganymede.ui import (
-    GanymedeWindow, IGanymedeWindowDrawProcessor, WindowContext, WindowInfo,
+    GanymedeWindow, IGanymedeWindowDrawProcessor, WindowContext, WindowInfo, WindowMode,
     InputActionType, InputEvent, KeyboardEvent, KeyboardKey, MouseButton, MouseEvent, MouseScrollEvent
 )
 
@@ -66,6 +66,101 @@ class GanymedeWindowTest(TestCase):
         imgui.destroy_context.assert_called_once()
         glfw.destroy_window.assert_called_once()
         glfw.terminate.assert_called_once()
+
+
+    def test_borderless_windowed_round_trip(self) -> None:
+        glfw    = Mock()
+        imgui   = Mock()
+        backend = Mock()
+        handle  = glfw.create_window.return_value
+        modes   = []
+        widgets = []
+
+        class Processor(IGanymedeWindowDrawProcessor):
+            def draw_process(self, context : WindowContext) -> None:
+                modes.append(context.get_current_window_mode())
+                if len(modes) <= 2:
+                    context.set_borderless_windowed()
+
+
+            def imgui_process(self, context : WindowContext) -> None:
+                widgets.append(context.get_current_window_mode())
+                if len(widgets) >= 3:
+                    context.set_windowed()
+
+        glfw.window_should_close.side_effect       = [False, False, False, False, True]
+        glfw.get_window_pos.return_value           = (-520, 60)
+        glfw.get_window_size.return_value          = (800, 450)
+        glfw.get_framebuffer_size.return_value     = (1600, 900)
+        glfw.get_window_content_scale.return_value = (2.0, 2.0)
+        glfw.get_window_attrib.side_effect         = lambda window, attr: attr == glfw.DECORATED
+        glfw.get_monitors.return_value             = ['primary', 'left']
+        glfw.get_monitor_pos.side_effect           = [(0, 0), (-1280, -100)]
+        glfw.get_video_mode.side_effect            = [Mock(size=(1920, 1080)), Mock(size=(1280, 1024))]
+
+        with patch.dict('sys.modules', {'imgui': imgui, 'imgui.integrations.glfw': backend}), \
+             patch('ganymede.ui.ganymede_window.glfw', glfw), \
+             patch('ganymede.ui.ganymede_window.gl'), \
+             patch('ganymede.ui.window_context.gl'):
+            window = GanymedeWindow('window modes', Processor())
+            window.start()
+            window.join()
+
+        borderless = WindowMode.BORDERLESS_WINDOWED
+        self.assertEqual(modes, [WindowMode.WINDOW, borderless, borderless, WindowMode.WINDOW])
+        self.assertEqual(widgets, [borderless, borderless, borderless, WindowMode.WINDOW])
+        self.assertEqual(glfw.set_window_attrib.call_args_list, [
+            call(handle, glfw.DECORATED, glfw.FALSE),
+            call(handle, glfw.DECORATED, True)
+        ])
+        self.assertEqual(glfw.set_window_monitor.call_args_list, [
+            call(handle, None, -1280, -100, 1280, 1024, glfw.DONT_CARE),
+            call(handle, None, -520, 60, 800, 450, glfw.DONT_CARE)
+        ])
+        glfw.restore_window.assert_not_called()
+        glfw.maximize_window.assert_not_called()
+
+
+    def test_restore_maximized_window_without_imgui(self) -> None:
+        glfw   = Mock()
+        handle = glfw.create_window.return_value
+        modes  = []
+
+        class Processor(IGanymedeWindowDrawProcessor):
+            def draw_process(self, context : WindowContext) -> None:
+                modes.append(context.get_current_window_mode())
+                if len(modes) == 1:
+                    context.set_borderless_windowed()
+                else:
+                    context.set_windowed()
+
+        def restore_window(window) -> None:
+            glfw.get_window_pos.return_value  = (100, 200)
+            glfw.get_window_size.return_value = (640, 360)
+
+        glfw.window_should_close.side_effect       = [False, False, True]
+        glfw.get_window_pos.return_value           = (0, 30)
+        glfw.get_window_size.return_value          = (1920, 1000)
+        glfw.get_framebuffer_size.return_value     = (1920, 1000)
+        glfw.get_window_content_scale.return_value = (1.0, 1.0)
+        glfw.get_window_attrib.return_value        = glfw_api.TRUE
+        glfw.get_monitors.return_value             = ['primary']
+        glfw.get_monitor_pos.return_value          = (0, 0)
+        glfw.get_video_mode.return_value           = Mock(size=(1920, 1080))
+        glfw.restore_window.side_effect            = restore_window
+
+        with patch.dict('sys.modules', {'imgui': None}), \
+             patch('ganymede.ui.ganymede_window.glfw', glfw), \
+             patch('ganymede.ui.ganymede_window.gl'), \
+             patch('ganymede.ui.window_context.gl'):
+            window = GanymedeWindow('maximized', Processor())
+            window.start()
+            window.join()
+
+        self.assertEqual(modes, [WindowMode.WINDOW, WindowMode.BORDERLESS_WINDOWED])
+        glfw.restore_window.assert_called_once_with(handle)
+        glfw.set_window_monitor.assert_called_with(handle, None, 100, 200, 640, 360, glfw.DONT_CARE)
+        glfw.maximize_window.assert_called_once_with(handle)
 
 
     def __run_input_frames(self, glfw : Mock, imgui : Mock, backend : Mock) -> List[List[InputEvent]]:

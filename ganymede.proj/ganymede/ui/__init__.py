@@ -9,4 +9,5 @@ from .input_event                      import (
 )
 from .window_context                   import WindowContext
 from .window_info                      import WindowInfo
+from .window_mode                      import WindowMode
 from .imgui_auxiliary                  import IImguiProcessor, IMGUIWindow
