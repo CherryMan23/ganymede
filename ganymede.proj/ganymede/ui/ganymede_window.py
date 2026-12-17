@@ -7,12 +7,13 @@ from contextlib import ExitStack
 from math       import isfinite
 from threading  import Event, Thread
 from typing     import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 # 3rd party
 from PIL import Image as ImageModule
 from PIL.Image import Image
 import glfw
 import OpenGL.GL as gl
+import imgui
 if TYPE_CHECKING:
     from imgui.integrations.glfw import GlfwRenderer
 # project
@@ -205,7 +206,9 @@ class _WindowPlacement:
 class GanymedeWindowSettings:
     apply_theme_from_system : bool
     
-    icon : Optional[Image]
+    icon : Optional[Image] = field(default=None)
+    
+    font_size : int = field(default=14)
 
 
 class GanymedeWindow:
@@ -235,6 +238,9 @@ class GanymedeWindow:
     ):
         self.__window_name     = window_name
         self.__processor       = processor
+        
+        if window_settings is None:
+            window_settings = GanymedeWindowSettings(True)
         self.__window_settings = window_settings
         self.__saved_placement = None
         
@@ -246,7 +252,7 @@ class GanymedeWindow:
 
         self.backgroundColor = (0.0, 0.0, 0.0, 1.0)
         self.impl            = None
-
+        
 
     def __init_imgui(self, resources : ExitStack) -> None:
         import imgui
@@ -260,7 +266,7 @@ class GanymedeWindow:
         try:
             io.fonts.add_font_from_file_ttf(
                 self.__IMGUI_WINDOW_FONT,
-                14.0,
+                self.__window_settings.font_size,
                 None,
                 ranges
             )
@@ -334,6 +340,28 @@ class GanymedeWindow:
         return WindowInfo(width, height, pos_x, pos_y, scale)
 
 
+    def __reload_font_size(self, font_size : int):     
+        io = imgui.get_io()
+
+        # Очищаем атлас шрифтов
+        io.fonts.clear()
+
+        # Загружаем новый шрифт с поддержкой кириллицы
+        io.fonts.add_font_from_file_ttf(
+            _IMGUI_WINDOW_FONT,
+            font_size,
+            None,
+            glyph_ranges=io.fonts.get_glyph_ranges_cyrillic()
+        )
+
+        # Сбрасываем глобальное масштабирование
+        io.font_global_scale = 1.0
+
+        # Пересоздаем текстуру шрифтов на GPU
+        self.impl.refresh_font_texture()
+        imgui.get_io().font_global_scale = 1.0
+
+
     def __apply_window_mode(self, mode : WindowMode) -> None:
         saved = self.__saved_placement
         if mode == WindowMode.BORDERLESS_WINDOWED and saved is None:
@@ -397,6 +425,11 @@ class GanymedeWindow:
         glfw.swap_buffers(self.window)
         # Resize between frames so both processors use the same framebuffer dimensions.
         self.__apply_window_mode(context.get_current_window_mode())
+        
+        reload_font_size = context.get_reload_imgui_font_size()
+        if not reload_font_size is None:
+            self.__reload_font_size(reload_font_size)
+            
 
 
     def __init_settings(

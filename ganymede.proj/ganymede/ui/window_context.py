@@ -29,6 +29,8 @@ class WindowContext:
     __cursor_position : Point2
     __cursor_inside   : bool
     __window_mode     : WindowMode
+    
+    __reload_imgui_font_size : Optional[int]
 
 
     def __init__(
@@ -47,7 +49,9 @@ class WindowContext:
         self.__cursor_position = cursor_position
         self.__cursor_inside   = cursor_inside
         self.__window_mode     = window_mode
-
+        
+        self.__reload_imgui_font_size = None
+        
 
     def __get_renderer(self) -> NumpyImageRenderer:
         if self.__renderer is None or get_ident() != self.__thread_id:
@@ -73,6 +77,14 @@ class WindowContext:
         """Restore the previous window position and size after this frame."""
         self.__window_mode = WindowMode.WINDOW
 
+
+    def reload_imgui_font_size(self, font_size : int):
+        self.__reload_imgui_font_size = font_size
+        
+        
+    def get_reload_imgui_font_size(self) -> Optional[int]:
+        return self.__reload_imgui_font_size
+        
 
     def get_current_window_mode(self) -> WindowMode:
         """Return the selected mode, including changes requested during this frame."""
